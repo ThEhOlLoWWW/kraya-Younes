@@ -5,17 +5,33 @@
 ## 1. Présentation
 
 Kraya, une agence de location à Nador, souhaite remplacer son cahier papier par une base relationnelle.
+
 La base relie les clients aux véhicules réservés et permet de suivre les paiements et les entretiens.
+
 Les données du projet sont fictives.
 
-## 2. Installation
+## 2. Installation et exécution
 
-Le projet utilise MySQL Community Server 8.0.46.
-Depuis la racine du dépôt, ouvrir le moniteur MySQL avec `mysql -u root -p`. Pour une première installation, vérifier que la base `kraya` n’existe pas encore. Exécuter ensuite `SOURCE schema.sql;` dans le moniteur.
+**Environnement testé** — MySQL Community Server 8.0.46 sous Windows.
 
-**Vérification du 15 décembre 2026.** Le script a créé la base et les cinq tables sans erreur. La commande `SHOW CREATE TABLE reservations` a confirmé les deux clés étrangères avec suppression restreinte, les quatre contrôles CHECK, le statut par défaut et l’unicité du couple `(client_id, date_debut)`.
+Depuis la racine du dépôt, ouvrir le moniteur MySQL dans PowerShell.
 
-La prochaine étape consiste à charger `seed.sql` dans la base créée, puis à exécuter `queries.sql`.
+```powershell
+mysql -u root -p
+```
+
+Pour une première installation, vérifier que la base `kraya` n’existe pas encore. Exécuter les commandes suivantes dans le moniteur MySQL, dans cet ordre.
+
+```sql
+SOURCE schema.sql;
+SOURCE seed.sql;
+```
+
+Le premier script crée la base et les cinq tables. Le second insère les données dans les tables vides. Les identifiants utilisés dans les clés étrangères supposent que la numérotation commence à 1 et suit l’ordre des insertions. Exécuter le chargement une seule fois sur une base neuve.
+
+**Exécution du 15 décembre 2026.** Les deux scripts ont abouti sans erreur. La commande `SHOW CREATE TABLE reservations` a confirmé les deux clés étrangères avec suppression restreinte, les quatre contrôles `CHECK`, le statut par défaut et l’unicité du couple `(client_id, date_debut)`.
+
+Les dix requêtes métier de `queries.sql` restent à réaliser (US-05 et US-06).
 
 ## 3. Modélisation
 
@@ -122,11 +138,14 @@ Chaque réservation est liée à un seul client et à un seul véhicule. Le symb
 ## 4. Choix de modélisation
 
 1. **Identifiant interne.** MySQL attribue un identifiant stable à chaque client. Si son téléphone change, les références de ses réservations restent valides.
+
 2. **Téléphone au format texte.** Le type CHAR(10) conserve le zéro initial. Un contrôle de format vérifie le préfixe et les dix chiffres.
+
 3. **Réservation comme table associative.** Un client peut louer plusieurs véhicules et un véhicule peut être loué par plusieurs clients au fil du temps. Chaque réservation relie ces deux entités et conserve les dates et le tarif appliqué.
+
 4. **Historique des tarifs.** La fiche véhicule indique le tarif actuel. Chaque réservation conserve le tarif convenu à sa création pour qu’une modification du prix du véhicule ne change pas les locations déjà enregistrées (RG-08).
 
-## 5. Contraintes d’intégrité prévues
+## 5. Contraintes d’intégrité
 
 | Table | Règle | Contrainte | Référence |
 |---|---|---|---|
@@ -142,7 +161,7 @@ Chaque réservation est liée à un seul client et à un seul véhicule. Le symb
 | reservations | Caution entre 0 et 500 000 inclus | CHECK | RG-09 |
 | reservations | Cinq statuts autorisés, en attente par défaut | CHECK et DEFAULT | RG-10 |
 | reservations | Un seul départ par client et par jour | UNIQUE sur le couple client et date de début | RG-11 |
-| reservations | Aucune période en conflit pour un même véhicule | Requête de contrôle prévue ci-dessous | RG-12 |
+| reservations | Aucune période en conflit pour un même véhicule | Auto-jointure en section 7 | RG-12 |
 | paiements | Réservation existante obligatoire | FK et NOT NULL | RG-13 |
 | paiements | Plusieurs versements possibles, chacun strictement positif | FK sans unicité et CHECK sur le montant | RG-14 |
 | paiements | Supprimer les versements avec leur réservation | ON DELETE CASCADE | RG-15 |
@@ -150,13 +169,13 @@ Chaque réservation est liée à un seul client et à un seul véhicule. Le symb
 | entretiens | Un véhicule existant par intervention | FK et NOT NULL | RG-17 |
 | entretiens | Date effective facultative et coût positif ou nul | NULL autorisé et CHECK sur le coût | RG-18 |
 
-**Contrôle prévu des chevauchements (RG-12).** La requête comparera chaque paire de réservations distinctes du même véhicule, en excluant les réservations annulées. Nous considérons le jour de retour comme disponible pour un nouveau départ. Il y a conflit si chaque réservation commence avant la fin de l’autre. Le contrôle doit détecter les paires R014/R023 et R016/R024 dans les données brutes, puis ne renvoyer aucune paire après nettoyage. Ce contrôle détecte les conflits sans bloquer automatiquement une insertion.
+**RG-12.** Le jour du retour est disponible pour un nouveau départ. Deux locations du même véhicule peuvent donc se suivre le même jour. La requête de la section 7 repère les conflits dans les données enregistrées. Elle ne bloque pas automatiquement une insertion.
 
 ## 6. Nettoyage des données brutes
 
 ### Colonnes écartées de `clients_brut.csv`
 
-Les fichiers d’origine restent inchangés. Les colonnes suivantes ne seront pas reprises dans la table `clients`.
+Les fichiers d’origine restent inchangés. Les colonnes suivantes ne sont pas reprises dans la table `clients`.
 
 | Colonne | Justification |
 |---|---|
@@ -191,9 +210,11 @@ Les fichiers d’origine restent inchangés. Les colonnes suivantes ne seront pa
 
 Les cinq fichiers nettoyés conservent les références du carnet pour préparer les correspondances avec les identifiants MySQL. Après nettoyage, chaque réservation correspond à un client et à un véhicule. Chaque paiement correspond à une réservation conservée et chaque entretien à un véhicule. Aucun chevauchement entre réservations non annulées ne subsiste. Les dates de réalisation vides sont conservées pour les interventions en attente.
 
-## 7. Jeu d'essai
+## 7. Jeu d’essai et tests d’intégrité
 
-| Table | Lignes brutes | Lignes retenues | Minimum demandé |
+Le 15 décembre 2026, MySQL a inséré **65 lignes** en cinq opérations. Chaque opération a signalé zéro doublon et zéro avertissement.
+
+| Table | Lignes brutes | Lignes insérées | Minimum demandé |
 |---|---:|---:|---:|
 | clients | 11 | 10 | 8 |
 | vehicules | 6 | 6 | 6 |
@@ -202,31 +223,63 @@ Les cinq fichiers nettoyés conservent les références du carnet pour préparer
 | entretiens | 10 | 9 | 8 |
 | **Total** | **70** | **65** | **54** |
 
-Ces effectifs correspondent aux CSV nettoyés. Il restera à vérifier les effectifs dans MySQL après exécution de `seed.sql`.
+### Tests de rejet
 
-**Tests d'erreur provoqués :**
-- Insertion d'une immatriculation en double → *message d'erreur obtenu + capture*
-- Suppression d'une ligne référencée → *comportement obtenu + capture*
+Les deux tests ont été exécutés séparément dans le moniteur MySQL pour que `seed.sql` puisse se terminer sans erreur.
+
+| Test | Résultat observé | Interprétation |
+|---|---|---|
+| Insérer une seconde Dacia Logan avec la plaque `48213-A-6` | `ERROR 1062 (23000)` sur `vehicules.immatriculation` | La contrainte `UNIQUE` a rejeté le doublon (RG-03). |
+| Supprimer le véhicule d’identifiant 1 dans une transaction | `ERROR 1451 (23000)` sur `entretiens_ibfk_1`, puis `ROLLBACK` réussi | Un entretien lié au véhicule a empêché sa suppression. |
+
+MySQL a signalé la clé étrangère de la table `entretiens` lors du test de suppression. Pour la protection de l’historique des locations (RG-05), la définition de `reservations.vehicule_id` confirme également la présence de `ON DELETE RESTRICT`.
+
+### Contrôle des chevauchements (RG-12)
+
+L’auto-jointure compare les réservations d’un même véhicule. La condition `r1.id < r2.id` évite de comparer une ligne avec elle-même et de compter deux fois une paire. Les deux réservations doivent être non annulées et chacune doit commencer avant la fin de l’autre.
+
+```sql
+SELECT
+    r1.id AS reservation_1,
+    r2.id AS reservation_2,
+    r1.vehicule_id
+FROM reservations AS r1
+JOIN reservations AS r2
+    ON r1.vehicule_id = r2.vehicule_id
+    AND r1.id < r2.id
+WHERE r1.date_debut < r2.date_fin
+    AND r1.date_fin > r2.date_debut
+    AND r1.statut != 'annulee'
+    AND r2.statut != 'annulee';
+```
+
+**Résultat obtenu** — `Empty set (0.01 sec)`. Aucune des 22 réservations chargées ne forme de paire en conflit selon cette règle. Cette requête de contrôle est indépendante des dix requêtes métier.
 
 ## 8. Requêtes métier
 
-| N° | Question métier | Notions SQL utilisées |
+Les questions 1 à 5 relèvent de l’US-05 et les questions 6 à 10 de l’US-06. Les résultats restent à vérifier dans MySQL.
+
+| N° | Question métier | Notions SQL prévues |
 |---|---|---|
-| 1 | Véhicules disponibles aujourd'hui | |
-| 2 | Réservations d'un client (modèle, immatriculation) | |
-| 3 | Chiffre d'affaires par mois | |
+| 1 | Véhicules disponibles aujourd'hui | Filtrage par date et exclusion des véhicules réservés |
+| 2 | Réservations d'un client (modèle, immatriculation) | INNER JOIN |
+| 3 | Chiffre d'affaires par mois | SUM et GROUP BY par année et mois |
 | 4 | Clients sans réservation | LEFT JOIN |
-| 5 | Véhicules au-dessus du prix moyen | |
+| 5 | Véhicules au-dessus du prix moyen | AVG et sous-requête |
 | 6 | Réservations par statut | GROUP BY |
 | 7 | Clients avec plus de 2 réservations | HAVING |
-| 8 | Total encaissé par véhicule | |
-| 9 | Entretiens prévus dans les 30 prochains jours | |
+| 8 | Total encaissé par véhicule | SUM et jointures |
+| 9 | Entretiens prévus dans les 30 prochains jours | Filtrage sur une période |
 | 10 | Top 3 des véhicules les plus loués | LIMIT |
 
 ## 9. Difficultés rencontrées
 
-*Problème → recherche effectuée → solution.*
+- **Unicité des réservations.** Deux contraintes séparées auraient empêché un client de réserver à nouveau et deux clients de partir le même jour. La contrainte composée porte sur `(client_id, date_debut)`. La définition renvoyée par MySQL confirme cette combinaison.
+- **Correspondance des clés étrangères.** Le carnet identifie les clients par téléphone et les véhicules par immatriculation. Après le chargement, la consultation des tables `clients` et `vehicules` a permis de vérifier les identifiants utilisés dans les réservations.
+- **Dates de création absentes.** Le CSV fournit les dates de location. La date de création reste inconnue. La colonne `date_creation` accepte donc `NULL` et le script d’insertion l’omet.
 
 ## 10. Captures
 
-*Résultats de requêtes, messages d'erreur, ERD.*
+Le [diagramme entité-association](docs/erd.png) figure en section 3. La capture suivante montre les deux refus de MySQL, le retour arrière et le résultat du contrôle RG-12.
+
+![Console MySQL avec les erreurs 1062 et 1451, le ROLLBACK et le résultat vide de l’auto-jointure](docs/integrity-tests.webp)
